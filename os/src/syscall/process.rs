@@ -38,8 +38,23 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     0
 }
 
-// TODO: implement the syscall
-pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
+// Request semantics follow the course guide:
+// https://learningos.cn/rCore-Camp-Guide-2025S/chapter3/5exercise.html
+// Codex provided examples for the byte accesses and counter lookup.
+pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
     trace!("kernel: sys_trace");
-    -1
+    match trace_request {
+        0 => unsafe { core::ptr::read_volatile(id as *const u8) as isize },
+        1 => {
+            unsafe {
+                core::ptr::write_volatile(id as *mut u8, data as u8);
+            }
+            0
+        }
+        2 => match super::syscall_plot(id) {
+            Some(slot) => crate::task::current_syscall_cnt(slot) as isize,
+            None => 0,
+        },
+        _ => -1,
+    }
 }

@@ -27,8 +27,23 @@ mod process;
 use fs::*;
 use process::*;
 
+// Codex suggested mapping the five supported syscall IDs to compact counter slots.
+fn syscall_plot(syscall_id: usize) -> Option<usize> {
+    match syscall_id {
+        SYSCALL_WRITE => Some(0),
+        SYSCALL_EXIT => Some(1),
+        SYSCALL_YIELD => Some(2),
+        SYSCALL_GET_TIME => Some(3),
+        SYSCALL_TRACE => Some(4),
+        _ => None,
+    }
+}
 /// handle syscall exception with `syscall_id` and other arguments
 pub fn syscall(syscall_id: usize, args: [usize; 3]) -> isize {
+    // Count before dispatch so a trace query includes its own call (ch3 exercise guide).
+    if let Some(slot) = syscall_plot(syscall_id) {
+        crate::task::record_syscall(slot);
+    }
     match syscall_id {
         SYSCALL_WRITE => sys_write(args[0], args[1] as *const u8, args[2]),
         SYSCALL_EXIT => sys_exit(args[0] as i32),
