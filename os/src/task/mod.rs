@@ -20,6 +20,9 @@ use crate::trap::TrapContext;
 use alloc::vec::Vec;
 use lazy_static::*;
 use switch::__switch;
+use crate::config::MAX_SYSCALL_NUM;
+
+
 pub use task::{TaskControlBlock, TaskStatus};
 
 pub use context::TaskContext;
@@ -201,4 +204,38 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 /// Change the current 'Running' task's program break
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
+}
+
+///record one syscall made by the current task
+pub fn record_syscall(syscall_id: usize){
+    if syscall_id>=MAX_SYSCALL_NUM{
+        return;
+    }
+    let mut inner=TASK_MANAGER.inner.exclusive_access();
+    let cur=inner.current_task;
+    inner.tasks[cur].syscall_cnt[syscall_id]+=1;
+}
+
+///get cur task's syscall cnt
+pub fn current_syscall_cnt(syscall_id:usize)->usize{
+    if syscall_id>=MAX_SYSCALL_NUM{
+        return 0;
+    }
+    let inner=TASK_MANAGER.inner.exclusive_access();
+    inner.tasks[inner.current_task].syscall_cnt[syscall_id]
+}
+
+
+///mmap current
+pub fn mmap_current(start:usize,len:usize,prot:usize)->isize{
+    let mut inner=TASK_MANAGER.inner.exclusive_access();
+    let cur=inner.current_task;
+    inner.tasks[cur].memory_set.mmap(start,len,prot)
+}
+
+///munmap current
+pub fn munmap_current(start:usize,len:usize) -> isize{
+    let mut inner=TASK_MANAGER.inner.exclusive_access();
+    let cur=inner.current_task;
+    inner.tasks[cur].memory_set.munmap(start,len)
 }

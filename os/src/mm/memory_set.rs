@@ -233,6 +233,151 @@ impl MemorySet {
     pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         self.page_table.translate(vpn)
     }
+
+    ///is mapped
+    pub fn is_mapped(&self,vpn:VirtPageNum)->bool{
+        match self.translate(vpn){
+            Some(pte) => pte.is_valid(),
+            None => false,
+        }
+    }
+
+    ///allocate and map anonymous pages
+    pub fn mmap(&mut self,start:usize,len:usize,prot:usize)->isize{
+        if start%PAGE_SIZE!=0{
+            return -1;
+        }
+        if (prot&(!7))!=0||prot&7==0{
+            return -1;
+        }
+        if len==0{
+            return 0;
+        }
+        let raw_end=match start.checked_add(len){
+            Some(end) => end,
+            None => return -1,
+        };
+        let end=match raw_end.checked_add(PAGE_SIZE-1){
+            Some(end) => end&!(PAGE_SIZE-1),
+            None => return -1,
+        };
+
+        let start_va=VirtAddr::from(start);
+        let last_va=VirtAddr::from(end-1);
+        if usize::from(start_va)!=start||usize::from(last_va)!=end-1||(start>>38)!=((end-1)>>38){
+            return -1;
+        }
+        let end_va=VirtAddr::from(end);
+        for vpn in VPNRange::new(start_va.floor(),end_va.floor()){
+            if self.is_mapped(vpn){
+                return -1;
+            }
+        }
+        let permission=MapPermission::from_bits(((prot as u8)<<1)|MapPermission::U.bits).unwrap();
+        let flags=PTEFlags::from_bits(permission.bits).unwrap();
+        let mut area=MapArea::new(start_va,end_va,MapType::Framed,permission);
+        let mut ok=true;
+        for vpn in area.vpn_range{
+            let frame=match frame_alloc(){
+                Some(frame) => frame,
+                None => {
+                    ok=false;
+                    break;
+                }
+            };
+            if !self.page_table.try_map(vpn,frame.ppn,flags){
+                ok=false;
+                break;
+            }
+            area.data_frames.insert(vpn,frame);
+        }
+        if !ok{
+            for vpn in area.data_frames.keys(){
+                self.page_table.unmap(*vpn);
+            }
+            return -1;
+        }
+
+        self.areas.push(area);
+        0
+    }
+
+    ///
+    pub fn munmap(&mut self,start:usize,len:usize)->isize{
+        if start%PAGE_SIZE!=0{
+            return -1;
+        }
+        if len==0{
+            return 0;
+        }
+        let raw_end=match start.checked_add(len){
+            Some(end) => end,
+            None => return -1,
+        };
+        let end=match raw_end.checked_add(PAGE_SIZE-1){
+            Some(end) => end&!(PAGE_SIZE-1),
+            None => return -1,
+        };
+        let start_va=VirtAddr::from(start);
+        let last_va=VirtAddr::from(end-1);
+        if usize::from(start_va)!=start{
+            return -1;
+        }
+        if usize::from(last_va)!=end-1{
+            return -1;
+        }
+        if (start>>38)!=((end-1)>>38){
+            return -1;
+        }
+        let start_vpn=start_va.floor();
+        let end_vpn=VirtAddr::from(end).floor();
+        let range=VPNRange::new(start_vpn,end_vpn);
+
+        for vpn in range{
+            match self.translate(vpn){
+                Some(pte) => {
+                    if !pte.flags().contains(PTEFlags::V|PTEFlags::U){
+                        return -1;
+                    }
+                }
+                None => return -1,
+            }
+        }
+        for vpn in range{
+            self.page_table.unmap(vpn);
+        }
+        let mut remaining=Vec::new();
+        for mut area in core::mem::take(&mut self.areas){
+            let old_start=area.vpn_range.get_start();
+            let old_end=area.vpn_range.get_end();
+            if old_start==old_end||old_end<=start_vpn||old_start>=end_vpn{
+                remaining.push(area);
+                continue;
+            }
+            let cut_start=old_start.max(start_vpn);
+            let cut_end=old_end.min(end_vpn);
+            for vpn in VPNRange::new(cut_start,cut_end){
+                area.data_frames.remove(&vpn);
+            }
+            if cut_end<old_end{
+                let mut right=MapArea::new(
+                    cut_end.into(),
+                    old_end.into(),
+                    area.map_type,
+                    area.map_perm,
+                );
+                right.data_frames=area.data_frames.split_off(&cut_end);
+                remaining.push(right);
+            }
+            if old_start<cut_start{
+                area.vpn_range=VPNRange::new(old_start,cut_start);
+                remaining.push(area);
+            }
+        }
+        self.areas=remaining;
+        0
+    }
+
     /// shrink the area to new_end
     #[allow(unused)]
     pub fn shrink_to(&mut self, start: VirtAddr, new_end: VirtAddr) -> bool {
